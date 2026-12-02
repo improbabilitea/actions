@@ -1,0 +1,10 @@
+# The actions these workflows use. A composite action added later lists its directory here: its
+# action.yml is not under .github/workflows.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/"]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
