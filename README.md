@@ -1,0 +1,111 @@
+# actions
+
+IMPROBABILItea's shared GitHub Actions and reusable workflows, for its repositories and those
+of the GitHub organizations it works in.
+
+Public on purpose: GitHub shares a private repository's actions only within its own
+organization, and these serve several. So everything here is generic: no secret, no
+credential, nothing about a particular product or client. What differs between repositories
+comes from the caller's inputs and variables.
+
+## Reusable workflows
+
+| Workflow | What it does |
+|---|---|
+| [`terragrunt`](.github/workflows/terragrunt.yml) | A Terragrunt repository's pipeline: each pull request plans every unit with the read-only identity and keeps the plan files; its merge into `main` applies exactly those plans (a direct push, a stale or expired plan applies nothing), then checks that nothing is left to apply. No key: GitHub's OIDC token, through Workload Identity Federation on GCP, a web identity token file on AWS (`aws-web-identity`), the azurerm provider's own OIDC on Azure. The workflow's header has the contract with the calling repository. |
+
+## Using them
+
+Pin the release, never a branch. A reusable workflow is a job of its own; the caller schedules
+it and grants its permissions.
+
+A Terragrunt repository's whole pipeline, the units under `live/` and the identity chosen by the
+root configuration (`TG_PLAN_ONLY=true` on the pull request's plan):
+
+```yaml
+name: terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  terragrunt:
+    uses: improbabilitea/actions/.github/workflows/terragrunt.yml@v1.0.0
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      pull-requests: read
+    with:
+      workload-identity-provider: ${{ vars.WIF_PROVIDER }}
+```
+
+How the apply knows it applies the reviewed plan: the plan's artifact is named after a key, the
+SHA-256 of the git tree entries of the applied code (`key-paths`: `live`, `modules`, `mise.toml`)
+and of the calling workflow's file, on the pull request's merge result. At the merge, the apply
+recomputes the key on the merge commit and takes only the artifact of a successful plan run, on
+a commit of that pull request, with the same key: same key, same code. The calling workflow's
+file pins this workflow's version, so a new version of the pipeline is a new plan.
+
+Other inputs (the workflow's header has them all):
+
+- `filters`: units left out of CI (`!./bootstrap`), one per line;
+- `plan-env`: how the root configuration picks the read-only identity, if not `TG_PLAN_ONLY=true`;
+- `gcloud-components`: for a provider that runs gcloud (`gke-gcloud-auth-plugin`);
+- `environment`: the apply job's GitHub environment (deployment history, protection rules); it
+  changes the OIDC token's subject;
+- `runs-on`: `ubuntu-24.04` by default.
+
+On AWS, `aws-web-identity: true` instead of `workload-identity-provider`: the root configuration
+sets `AWS_ROLE_ARN` per unit. On Azure, neither: it sets `ARM_USE_OIDC=true` and `ARM_CLIENT_ID`
+per unit.
+
+[Checkov](https://www.checkov.io) checks every pull request's plans: the resources as they will
+be, whichever module makes them. By default (`checkov: report`) the failed checks go to the
+job's summary and the plan passes; `checkov: enforce` fails the plan, and so the apply, while a
+check fails; `checkov: off` skips it. A repository skips the checks that do not apply to it in
+`.checkov.yaml`, next to its `mise.toml`, each with its reason:
+
+```yaml
+skip-check:
+  - CKV_GCP_62 # access logs: the state bucket is read only by CI
+```
+
+A repository with several clouds keeps each one's skips next to its units: a `.checkov.yaml`
+in a top folder of `units-directory` (`live/aws/.checkov.yaml`, `live/gcp/.checkov.yaml`) adds
+its `skip-check` to the root's; only `skip-check` is read there. The step logs the merged list.
+
+Dependabot (`package-ecosystem: github-actions`) opens a pull request in each repository for
+every new release, reusable workflows included: a change here reaches a repository through
+its own pull request and its own CI, never all of them at once.
+
+## Releasing
+
+One version for the whole repository, [semver](https://semver.org): a fix is a patch, a new
+action, workflow or input a minor, a change consumers must follow (an input removed, a
+behavior changed) a major. After the merge to `main`, once its CI is green:
+
+```bash
+git tag -a v1.0.1 -m "v1.0.1" && git push origin v1.0.1
+gh release create v1.0.1 --generate-notes
+```
+
+A release is never moved or deleted: consumers and their Dependabot rely on it. The
+repository holds it so: a `v*` tag cannot be updated or deleted (a ruleset), a published
+release and its assets cannot change (immutable releases), and `main` changes only through a
+squash-merged pull request whose checks passed (a ruleset).
+
+## Changing a workflow
+
+- Commits and pull request titles: [Conventional Commits](https://www.conventionalcommits.org).
+- `terragrunt-fixture.yml` runs the terragrunt workflow on its fixture as consumers run it: the
+  plan on the pull request, the apply of that plan at its merge. `ci.yml` lints the workflows
+  with actionlint.
+- Actions other than GitHub's (`actions/*`) and Docker's (`docker/*`) are pinned by commit, with
+  the version in a comment (`@<sha> # vX.Y.Z`): what runs here runs in every consumer's job,
+  with its permissions, and a tag can be moved. Dependabot updates both.
