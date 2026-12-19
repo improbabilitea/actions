@@ -65,6 +65,24 @@ On AWS, `aws-web-identity: true` instead of `workload-identity-provider`: the ro
 sets `AWS_ROLE_ARN` per unit. On Azure, neither: it sets `ARM_USE_OIDC=true` and `ARM_CLIENT_ID`
 per unit.
 
+A provider with no OIDC federation (Cloudflare, say) reads a token from the environment:
+`env-secrets` names the caller's secrets to export, under their own names, in the steps that run
+OpenTofu only (not the module tests, not Checkov). One name, two tokens: the repository's secret
+holds the read-only one, for the pull request's plan; the `environment`'s secret of the same
+name the read-write one, which GitHub gives the apply job instead.
+
+```yaml
+jobs:
+  terragrunt:
+    uses: improbabilitea/actions/.github/workflows/terragrunt.yml@v1.1.0
+    permissions: { contents: read, id-token: write, actions: read, pull-requests: read }
+    secrets: inherit
+    with:
+      environment: common
+      aws-web-identity: true
+      env-secrets: CLOUDFLARE_API_TOKEN
+```
+
 [Checkov](https://www.checkov.io) checks every pull request's plans: the resources as they will
 be, whichever module makes them. By default (`checkov: report`) the failed checks go to the
 job's summary and the plan passes; `checkov: enforce` fails the plan, and so the apply, while a

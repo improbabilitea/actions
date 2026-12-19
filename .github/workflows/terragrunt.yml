@@ -35,7 +35,9 @@
 #     artifact) and `pull-requests: read` (the PR merged into the pushed commit);
 #   - optionally, `.checkov.yaml` in `root-directory`: the Checkov checks the repository skips
 #     (`skip-check`), each with a comment saying why; and one in any top folder of the units
-#     (`live/<cloud>/.checkov.yaml`, say), whose `skip-check` adds to it.
+#     (`live/<cloud>/.checkov.yaml`, say), whose `skip-check` adds to it;
+#   - optionally, `env-secrets` and `secrets: inherit`: the secrets a provider reads from the
+#     environment (a Cloudflare API token, say), for a cloud with no OIDC federation.
 #
 # No key: GitHub's OIDC token, per cloud.
 #
@@ -50,6 +52,14 @@
 #     configuration sets ARM_CLIENT_ID per unit.
 #
 # None of them, nothing authenticates (units that reach no cloud).
+#
+# A provider with no OIDC federation reads a token from the environment: `env-secrets` names the
+# caller's secrets to export, under their own names, in the steps that run OpenTofu (the plan,
+# the apply, the verification plan) and nowhere else: not the module tests, not Checkov. Read-only
+# on the pull request, read-write at the merge, with one name: the repository's secret holds the
+# read-only token, and the environment's secret of the same name (`environment`) the read-write
+# one; GitHub gives a job in an environment that environment's secret instead of the
+# repository's, and only the apply job is in it.
 #
 # `environment` puts the apply job in a GitHub environment: its deployment history, and its
 # protection rules where the plan allows them. It changes the OIDC token's subject
@@ -128,6 +138,14 @@ on:
           plus those of a .checkov.yaml in any top folder of units-directory.
         type: string
         default: report
+      env-secrets:
+        description: >-
+          The caller's secrets a provider reads from the environment (e.g. CLOUDFLARE_API_TOKEN),
+          names space-separated: each exported under its name to the plan, the apply and the
+          verification plan only. The caller passes `secrets: inherit`; the apply job gets its
+          environment's secret of the same name, if any. A name with no secret fails the run.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -243,8 +261,18 @@ jobs:
           FILTERS: ${{ inputs.filters }}
           PLAN_ENV: ${{ inputs.plan-env }}
           CHECKOV: ${{ inputs.checkov }}
+          ENV_SECRETS: ${{ inputs.env-secrets }}
+          SECRETS: ${{ inputs.env-secrets != '' && toJSON(secrets) || '' }}
         run: |
           set -euo pipefail
+          # env-secrets: each named secret, under its name, in this step only.
+          for name in $ENV_SECRETS; do
+            [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "::error::env-secrets: '$name' is not a variable name"; exit 1; }
+            value=$(jq -r --arg n "$name" 'to_entries | map(select(.key | ascii_upcase == ($n | ascii_upcase))) | .[0].value // empty' <<< "$SECRETS")
+            [ -n "$value" ] || { echo "::error::env-secrets: no secret $name (does the caller pass secrets: inherit?)"; exit 1; }
+            export "$name=$value"
+          done
+          unset SECRETS value
           case "$CHECKOV" in
             report | enforce) json=(--json-out-dir "$RUNNER_TEMP/plans-json") ;;
             off) json=() ;;
@@ -468,8 +496,19 @@ jobs:
       - name: Terragrunt run --all apply (the reviewed plans)
         env:
           FILTERS: ${{ inputs.filters }}
+          ENV_SECRETS: ${{ inputs.env-secrets }}
+          SECRETS: ${{ inputs.env-secrets != '' && toJSON(secrets) || '' }}
         run: |
           set -euo pipefail
+          # env-secrets: each named secret, under its name, in this step only (the environment's
+          # secret where it has one).
+          for name in $ENV_SECRETS; do
+            [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "::error::env-secrets: '$name' is not a variable name"; exit 1; }
+            value=$(jq -r --arg n "$name" 'to_entries | map(select(.key | ascii_upcase == ($n | ascii_upcase))) | .[0].value // empty' <<< "$SECRETS")
+            [ -n "$value" ] || { echo "::error::env-secrets: no secret $name (does the caller pass secrets: inherit?)"; exit 1; }
+            export "$name=$value"
+          done
+          unset SECRETS value
           args=()
           while read -r f; do if [ -n "$f" ]; then args+=(--filter "$f"); fi; done <<< "$FILTERS"
           terragrunt run --all "${args[@]}" --out-dir "$RUNNER_TEMP/plans" -- apply
@@ -479,8 +518,17 @@ jobs:
       - name: Verify nothing is left to apply
         env:
           FILTERS: ${{ inputs.filters }}
+          ENV_SECRETS: ${{ inputs.env-secrets }}
+          SECRETS: ${{ inputs.env-secrets != '' && toJSON(secrets) || '' }}
         run: |
           set -uo pipefail
+          for name in $ENV_SECRETS; do
+            [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "::error::env-secrets: '$name' is not a variable name"; exit 1; }
+            value=$(jq -r --arg n "$name" 'to_entries | map(select(.key | ascii_upcase == ($n | ascii_upcase))) | .[0].value // empty' <<< "$SECRETS")
+            [ -n "$value" ] || { echo "::error::env-secrets: no secret $name (does the caller pass secrets: inherit?)"; exit 1; }
+            export "$name=$value"
+          done
+          unset SECRETS value
           args=()
           while read -r f; do if [ -n "$f" ]; then args+=(--filter "$f"); fi; done <<< "$FILTERS"
           terragrunt run --all "${args[@]}" -- plan -lock=false -detailed-exitcode
