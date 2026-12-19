@@ -30,3 +30,7 @@ jobs:
       # and any failure to run fails the fixture.
       checkov: enforce
       # No environment: the default, an apply job outside any (`environment: ""`).
+      # A secret exported to OpenTofu's steps: the only one a public repository's fixture has.
+      # The note unit fails where it is missing.
+      env-secrets: GITHUB_TOKEN
+    secrets: inherit
