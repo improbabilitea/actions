@@ -1,0 +1,5 @@
+{
+  "url": "https://github.com/my-org/my-app/pull/12",
+  "title": "chore(main): release 1.2.0",
+  "body": ":robot: I have created a release *beep* *boop*\n---\n\n\n## [1.2.0](https://github.com/my-org/my-app/compare/v1.1.0...v1.2.0) (2026-01-31)\n\n\n### Features\n\n* **api:** a list of `things` ([1a2b3c4](https://github.com/my-org/my-app/commit/1a2b3c4))\n\n---\nThis PR was generated with [Release Please](https://github.com/googleapis/release-please). See [documentation](https://github.com/googleapis/release-please#release-please).\n"
+}
