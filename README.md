@@ -13,6 +13,13 @@ comes from the caller's inputs and variables.
 | Workflow | What it does |
 |---|---|
 | [`terragrunt`](.github/workflows/terragrunt.yml) | A Terragrunt repository's pipeline: each pull request plans every unit with the read-only identity and keeps the plan files; its merge into `main` applies exactly those plans (a direct push, a stale or expired plan applies nothing), then checks that nothing is left to apply. No key: GitHub's OIDC token, through Workload Identity Federation on GCP, a web identity token file on AWS (`aws-web-identity`), the azurerm provider's own OIDC on Azure. The workflow's header has the contract with the calling repository. |
+| [`gitops-release`](.github/workflows/gitops-release.yml) | The pull request that deploys a release on a GitOps repository: the release's tag in the values files that deploy it, on the component's own branch (`release/<component>`), so a later release updates the pull request waiting and a closed one skips its version. Through a GitHub App installed on the GitOps repository only. The workflow's header has the contract with the calling repository. |
+
+## Actions
+
+| Action | What it does |
+|---|---|
+| [`google-chat-release`](google-chat-release/action.yml) | Announces a GitHub release in a Google Chat space, through an incoming webhook: the version, the release's notes, buttons to the release and to the pull request that deploys it. |
 
 ## Using them
 
@@ -97,6 +104,39 @@ skip-check:
 A repository with several clouds keeps each one's skips next to its units: a `.checkov.yaml`
 in a top folder of `units-directory` (`live/aws/.checkov.yaml`, `live/gcp/.checkov.yaml`) adds
 its `skip-check` to the root's; only `skip-check` is read there. The step logs the merged list.
+
+After a release: the pull request that deploys it, then the announcement.
+
+```yaml
+deploy:
+  needs: [release, publish]
+  permissions:
+    contents: read
+  uses: improbabilitea/actions/.github/workflows/gitops-release.yml@v1.2.0
+  with:
+    repository: my-org/my-gitops
+    component: backend
+    tag: ${{ needs.release.outputs.tag }}
+    # <file> <yq path>: a tag, or an image reference that ends in one.
+    values: |
+      values/backend.values.yaml .image.tag
+    client-id: ${{ vars.RELEASER_APP_CLIENT_ID }}
+  secrets:
+    private-key: ${{ secrets.RELEASER_APP_PRIVATE_KEY }}
+
+announce:
+  needs: [release, publish, deploy]
+  if: ${{ !cancelled() && needs.publish.result == 'success' }}
+  runs-on: ubuntu-24.04
+  permissions:
+    contents: read
+  steps:
+    - uses: improbabilitea/actions/google-chat-release@v1.2.0
+      with:
+        webhook: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
+        tag: ${{ needs.release.outputs.tag }}
+        pull-request: ${{ needs.deploy.outputs.pull-request }}
+```
 
 Dependabot (`package-ecosystem: github-actions`) opens a pull request in each repository for
 every new release, reusable workflows included: a change here reaches a repository through
