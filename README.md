@@ -19,7 +19,7 @@ comes from the caller's inputs and variables.
 
 | Action | What it does |
 |---|---|
-| [`google-chat-release`](google-chat-release/action.yml) | Announces a GitHub release in a Google Chat space, through an incoming webhook: the version, the release's notes, buttons to the release and to the pull request that deploys it. |
+| [`google-chat-release`](google-chat-release/action.yml) | Announces a release in a Google Chat space, through an incoming webhook: a published GitHub release (the version, its notes, buttons to the release and to the pull request that deploys it), or a version waiting for approval in its release pull request. |
 
 ## Using them
 
@@ -136,6 +136,42 @@ announce:
         webhook: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
         tag: ${{ needs.release.outputs.tag }}
         pull-request: ${{ needs.deploy.outputs.pull-request }}
+```
+
+Before a release: the version that waits for approval, announced when it is new (the release pull
+request opened, or its version changed) and not at every push that updates its notes. With
+release-please, the pull request's title before and after it runs tells:
+
+```yaml
+release:
+  # …
+  outputs:
+    proposed: >-
+      ${{ steps.release.outputs.prs_created == 'true'
+      && fromJSON(steps.release.outputs.pr).title != steps.before.outputs.title
+      && fromJSON(steps.release.outputs.pr).number || '' }}
+  steps:
+    - id: before
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        title=$(gh pr list --label 'autorelease: pending' --json title --jq '.[0].title // ""')
+        echo "title=$title" >> "$GITHUB_OUTPUT"
+    - id: release
+      uses: googleapis/release-please-action@v5
+
+announce-proposed:
+  needs: release
+  if: needs.release.outputs.proposed != ''
+  runs-on: ubuntu-24.04
+  permissions:
+    pull-requests: read
+  steps:
+    - uses: improbabilitea/actions/google-chat-release@v1.3.0
+      with:
+        webhook: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
+        release-pull-request: ${{ needs.release.outputs.proposed }}
 ```
 
 Dependabot (`package-ecosystem: github-actions`) opens a pull request in each repository for

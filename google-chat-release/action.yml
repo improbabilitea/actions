@@ -1,22 +1,29 @@
-# Announces a GitHub release of the calling repository in a Google Chat space: the version, the
-# release's notes, a button to the release and, when there is one, to the pull request that
-# deploys it (gitops-release's output).
+# Announces a release of the calling repository in a Google Chat space: the version, its notes and
+# a button to its page. Two moments, one input each:
+#   - `tag`: a published GitHub release, with a button to the pull request that deploys it, when
+#     there is one (gitops-release's output). Run it last, once what the release publishes is there;
+#   - `release-pull-request`: a version waiting for approval, in the pull request whose merge
+#     releases it (release-please's). Run it when the version is new, not at every update.
 #
-# Run it last, once what the release publishes is there. The webhook's URL is a credential (it
-# holds the space's key and token): a secret. Without it nothing is sent, and the job says so.
+# The webhook's URL is a credential (it holds the space's key and token): a secret. Without it
+# nothing is sent, and the job says so.
 #
-# The runner has gh, jq and curl, as GitHub's runners do. The caller grants `contents: read`.
+# The runner has gh, jq and curl, as GitHub's runners do. The caller grants `contents: read` for a
+# release, `pull-requests: read` for a pull request.
 name: google-chat-release
-description: Announces a GitHub release in a Google Chat space, through an incoming webhook.
+description: Announces a release, published or waiting for approval, in a Google Chat space, through an incoming webhook.
 inputs:
   webhook:
     description: The incoming webhook's URL (a secret); empty, nothing is sent.
     required: true
   tag:
-    description: The release to announce.
-    required: true
+    description: The published release to announce.
+    default: ""
   pull-request:
-    description: The URL of the pull request that deploys it.
+    description: With `tag`, the URL of the pull request that deploys it.
+    default: ""
+  release-pull-request:
+    description: Instead of `tag`, the number of the pull request that proposes the version.
     default: ""
 runs:
   using: composite
@@ -28,15 +35,29 @@ runs:
         WEBHOOK: ${{ inputs.webhook }}
         TAG: ${{ inputs.tag }}
         PULL_REQUEST: ${{ inputs.pull-request }}
+        RELEASE_PULL_REQUEST: ${{ inputs.release-pull-request }}
       run: |
+        if { [ -n "$TAG" ] && [ -n "$RELEASE_PULL_REQUEST" ]; } ||
+          [ -z "$TAG$RELEASE_PULL_REQUEST" ]; then
+          echo "::error::one of tag and release-pull-request, not both"
+          exit 1
+        fi
+        what=${TAG:-pull request #$RELEASE_PULL_REQUEST}
         if [ -z "$WEBHOOK" ]; then
-          echo "::warning::no Google Chat webhook: $TAG is not announced"
+          echo "::warning::no Google Chat webhook: $what is not announced"
           exit 0
         fi
 
+        if [ -n "$TAG" ]; then
+          gh release view "$TAG" --json url,body
+        else
+          gh api "repos/$GH_REPO/pulls/$RELEASE_PULL_REQUEST" --jq '{url: .html_url, title, body}'
+        fi > "$RUNNER_TEMP/source.json"
+
         # Google Chat's cards take a small subset of HTML, not Markdown. The first heading (the
-        # version, already the card's title) goes; what is past 40 lines is on the release's page.
-        gh release view "$TAG" --json url,body | jq --arg tag "$TAG" --arg pr "$PULL_REQUEST" '
+        # version, already the card's title) and release-please's own lines go; what is past 40
+        # lines is on the page. A pull request's version is in its title ("release 1.2.0").
+        jq --arg tag "$TAG" --arg pr "$PULL_REQUEST" '
           def html:
             gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("\""; "&quot;")
             | sub("^#+ +(?<t>.*)$"; "<b>\(.t)</b>")
@@ -45,29 +66,35 @@ runs:
             | gsub("`(?<t>[^`]+)`"; "<code>\(.t)</code>")
             | gsub("\\[(?<t>[^]]+)\\]\\((?<u>https://[^) ]+)\\)"; "<a href=\"\(.u)\">\(.t)</a>");
           def button($text; $url): {text: $text, onClick: {openLink: {url: $url}}};
-          [.body | gsub("\r"; "") | split("\n")[] | select(test("\\S")) | select(test("^##? ") | not)]
+          def chrome: test("^##? |^---$|^:robot: |^This PR was generated with ");
+          ($tag != "") as $published
+          | (if $published then $tag
+             else (.title | (capture("(?<v>[0-9]+\\.[0-9]+\\.[0-9]+\\S*)") | "v\(.v)") // .)
+             end) as $version
+          | [.body // "" | gsub("\r"; "") | split("\n")[] | select(test("\\S")) | select(chrome | not)]
             as $lines
           | ($lines[:40] | map(.[:500] | html)
             + (if ($lines | length) > 40 then ["…"] else [] end) | join("<br>")) as $notes
-          | (env.GH_REPO | split("/")[1]) as $name
+          | "\(env.GH_REPO | split("/")[1]) \($version)" as $title
+          | (if $published then "New release" else "Release waiting for approval" end) as $subtitle
           | {
-              fallbackText: "\($name) \($tag)",
+              fallbackText: (if $published then $title else "\($title): waiting for approval" end),
               cardsV2: [{
                 cardId: "release",
                 card: {
-                  header: {title: "\($name) \($tag)", subtitle: "New release"},
+                  header: {title: $title, subtitle: $subtitle},
                   sections: [{widgets: (
                     (if $notes == "" then [] else [{textParagraph: {text: $notes}}] end)
                     + [{buttonList: {buttons: (
-                      [button("Release"; .url)]
+                      [button(if $published then "Release" else "Release: pull request" end; .url)]
                       + (if $pr == "" then [] else [button("Deploy: pull request"; $pr)] end)
                     )}}]
                   )}]
                 }
               }]
-            }' > "$RUNNER_TEMP/release.json"
+            }' "$RUNNER_TEMP/source.json" > "$RUNNER_TEMP/release.json"
 
         curl -fsS --retry 3 --max-time 20 -o /dev/null \
           -H 'Content-Type: application/json; charset=UTF-8' \
           --data-binary @"$RUNNER_TEMP/release.json" "$WEBHOOK"
-        echo "$TAG is announced" >> "$GITHUB_STEP_SUMMARY"
+        echo "$what is announced" >> "$GITHUB_STEP_SUMMARY"
