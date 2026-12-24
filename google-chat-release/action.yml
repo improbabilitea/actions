@@ -1,0 +1,73 @@
+# Announces a GitHub release of the calling repository in a Google Chat space: the version, the
+# release's notes, a button to the release and, when there is one, to the pull request that
+# deploys it (gitops-release's output).
+#
+# Run it last, once what the release publishes is there. The webhook's URL is a credential (it
+# holds the space's key and token): a secret. Without it nothing is sent, and the job says so.
+#
+# The runner has gh, jq and curl, as GitHub's runners do. The caller grants `contents: read`.
+name: google-chat-release
+description: Announces a GitHub release in a Google Chat space, through an incoming webhook.
+inputs:
+  webhook:
+    description: The incoming webhook's URL (a secret); empty, nothing is sent.
+    required: true
+  tag:
+    description: The release to announce.
+    required: true
+  pull-request:
+    description: The URL of the pull request that deploys it.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        WEBHOOK: ${{ inputs.webhook }}
+        TAG: ${{ inputs.tag }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
+      run: |
+        if [ -z "$WEBHOOK" ]; then
+          echo "::warning::no Google Chat webhook: $TAG is not announced"
+          exit 0
+        fi
+
+        # Google Chat's cards take a small subset of HTML, not Markdown. The first heading (the
+        # version, already the card's title) goes; what is past 40 lines is on the release's page.
+        gh release view "$TAG" --json url,body | jq --arg tag "$TAG" --arg pr "$PULL_REQUEST" '
+          def html:
+            gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("\""; "&quot;")
+            | sub("^#+ +(?<t>.*)$"; "<b>\(.t)</b>")
+            | sub("^ *[*-] +"; "• ")
+            | gsub("\\*\\*(?<t>[^*]+)\\*\\*"; "<b>\(.t)</b>")
+            | gsub("`(?<t>[^`]+)`"; "<code>\(.t)</code>")
+            | gsub("\\[(?<t>[^]]+)\\]\\((?<u>https://[^) ]+)\\)"; "<a href=\"\(.u)\">\(.t)</a>");
+          def button($text; $url): {text: $text, onClick: {openLink: {url: $url}}};
+          [.body | gsub("\r"; "") | split("\n")[] | select(test("\\S")) | select(test("^##? ") | not)]
+            as $lines
+          | ($lines[:40] | map(.[:500] | html)
+            + (if ($lines | length) > 40 then ["…"] else [] end) | join("<br>")) as $notes
+          | (env.GH_REPO | split("/")[1]) as $name
+          | {
+              fallbackText: "\($name) \($tag)",
+              cardsV2: [{
+                cardId: "release",
+                card: {
+                  header: {title: "\($name) \($tag)", subtitle: "New release"},
+                  sections: [{widgets: (
+                    (if $notes == "" then [] else [{textParagraph: {text: $notes}}] end)
+                    + [{buttonList: {buttons: (
+                      [button("Release"; .url)]
+                      + (if $pr == "" then [] else [button("Deploy: pull request"; $pr)] end)
+                    )}}]
+                  )}]
+                }
+              }]
+            }' > "$RUNNER_TEMP/release.json"
+
+        curl -fsS --retry 3 --max-time 20 -o /dev/null \
+          -H 'Content-Type: application/json; charset=UTF-8' \
+          --data-binary @"$RUNNER_TEMP/release.json" "$WEBHOOK"
+        echo "$TAG is announced" >> "$GITHUB_STEP_SUMMARY"

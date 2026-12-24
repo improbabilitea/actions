@@ -1,5 +1,5 @@
-# The workflows, the reusable ones included, linted. The terragrunt workflow itself runs in
-# terragrunt-fixture.yml.
+# The workflows, the reusable ones included, linted, and google-chat-release run. The terragrunt
+# workflow itself runs in terragrunt-fixture.yml.
 name: ci
 
 on:
@@ -21,3 +21,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+
+  # The card of one of this repository's own releases, sent to a stand-in for Google Chat.
+  google-chat-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          python3 .github/fixtures/google-chat/server.py "$RUNNER_TEMP/message.json" &
+          sleep 2
+      - uses: ./google-chat-release
+        with:
+          webhook: http://127.0.0.1:8099/
+          tag: v1.1.0
+          pull-request: https://github.com/improbabilitea/actions/pull/6
+      - run: |
+          jq . "$RUNNER_TEMP/message.json"
+          jq -e '.cardsV2[0].card
+            | .header.title == "actions v1.1.0"
+              and ([.sections[0].widgets[].buttonList.buttons[]?.onClick.openLink.url | test("/(releases/tag/v1.1.0|pull/6)$")] == [true, true])
+            ' "$RUNNER_TEMP/message.json"
